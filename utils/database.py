@@ -297,6 +297,33 @@ class Database:
         conn.close()
 
     # --- HISTORIAL DE CERTIFICADOS ---
+    @staticmethod
+    def _to_json_safe(obj: Any) -> Any:
+        """Convierte recursivamente DataFrames, fechas, NaN y tipos NumPy a estructuras JSON serializables."""
+        if obj is None:
+            return None
+        if isinstance(obj, (str, int, bool)):
+            return obj
+        if isinstance(obj, float):
+            return None if (obj != obj) else obj  # NaN -> None
+        if isinstance(obj, (datetime.date, datetime.datetime)):
+            return obj.isoformat()
+        if hasattr(obj, "to_dict") and callable(obj.to_dict):
+            try:
+                return DatabaseManager._to_json_safe(obj.to_dict(orient="records"))
+            except TypeError:
+                return DatabaseManager._to_json_safe(obj.to_dict())
+        if isinstance(obj, dict):
+            return {str(k): DatabaseManager._to_json_safe(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple, set)):
+            return [DatabaseManager._to_json_safe(v) for v in obj]
+        if hasattr(obj, "item") and callable(obj.item):
+            try:
+                return DatabaseManager._to_json_safe(obj.item())
+            except Exception:
+                pass
+        return str(obj)
+
     def add_historial(self, cert_data: Dict[str, Any]) -> int:
         cliente = str(cert_data.get("cliente", ""))
         cert_nro = str(cert_data.get("certificado_nro", ""))
@@ -307,8 +334,10 @@ class Database:
         moneda = str(cert_data.get("moneda", "USD"))
         usuario = str(cert_data.get("usuario", "anonimo"))
         items_count = int(cert_data.get("items_count", 0))
-        metadata_json = json.dumps(cert_data.get("metadata", {}), ensure_ascii=False)
-        items_json = json.dumps(cert_data.get("items", []), ensure_ascii=False)
+        metadata_safe = self._to_json_safe(cert_data.get("metadata", {}))
+        items_safe = self._to_json_safe(cert_data.get("items", []))
+        metadata_json = json.dumps(metadata_safe, ensure_ascii=False)
+        items_json = json.dumps(items_safe, ensure_ascii=False)
 
         if self.supabase_client:
             try:

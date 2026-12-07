@@ -134,54 +134,147 @@ class NaborsPDFGenerator(BasePDFGenerator):
         story.append(header_table)
         story.append(Spacer(1, 14))
 
-        # 2. TABLA DINÁMICA DE EQUIPOS
+        # 2. TABLA DINÁMICA DE EQUIPOS (Soporta columnas configuradas en el perfil, tarifas/precios y campos personalizados)
+        from utils.excel_handler import parse_arg_number, format_arg_currency
+
         show_dates_opt = options.get("show_dates", True)
-        has_dates = False
-        for _, r in df_data.iterrows():
-            ini = str(r.get("INICIO", "") or "").strip()
-            fin = str(r.get("FIN", "") or "").strip()
-            if ini not in ["", "-", "nan", "None"] or fin not in ["", "-", "nan", "None"]:
-                has_dates = True
-                break
-        show_dates = show_dates_opt and has_dates
+        show_tariffs_opt = options.get("show_tariffs", True)
+        profile_columns = options.get("profile_columns") or []
 
-        if show_dates:
-            col_headers = ["EQUIPO", "MARCA", "MODELO", "INICIO", "FIN", "DÍAS ALQ", "CANT EQUIPOS"]
-            widths_prop = [0.34, 0.11, 0.11, 0.12, 0.12, 0.10, 0.10]
-        else:
-            col_headers = ["EQUIPO", "MARCA", "MODELO", "DÍAS ALQ", "CANT EQUIPOS"]
-            widths_prop = [0.46, 0.14, 0.14, 0.13, 0.13]
+        def _is_date_col(title: str) -> bool:
+            u = title.upper()
+            return any(tok in u for tok in ["INICIO", "FIN", "FECHA", "DESDE", "HASTA"])
 
-        col_widths = [available_width * p for p in widths_prop]
+        def _is_price_col(title: str, dtype: str = "") -> bool:
+            if dtype in ("moneda", "currency"):
+                return True
+            u = title.upper()
+            return any(tok in u for tok in ["TARIFA", "PRECIO", "TOTAL", "IMPORTE", "MONTO", "VALOR", "USD", "ARS"])
+
+        # Construir especificación de columnas dinámicamente
+        active_cols = []
+        if profile_columns:
+            for c in profile_columns:
+                if not c.get("visible", True):
+                    continue
+                title = str(c.get("title") or c.get("key") or "").strip()
+                if not title:
+                    continue
+                dtype = str(c.get("data_type", "texto")).lower()
+                if _is_date_col(title) and not show_dates_opt:
+                    continue
+                if _is_price_col(title, dtype) and not show_tariffs_opt:
+                    continue
+                active_cols.append({
+                    "title": title,
+                    "key": str(c.get("key") or title).strip(),
+                    "align": str(c.get("align") or ("RIGHT" if _is_price_col(title, dtype) else "CENTER")).upper(),
+                    "width_ratio": float(c.get("width_ratio") or (2.5 if title.upper() == "EQUIPO" else 1.2)),
+                    "data_type": dtype,
+                })
+
+        # Fallback inteligente si no vinieron columnas del perfil
+        if not active_cols:
+            has_dates = False
+            for _, r in df_data.iterrows():
+                ini = str(r.get("INICIO", "") or "").strip()
+                fin = str(r.get("FIN", "") or "").strip()
+                if ini not in ["", "-", "nan", "None"] or fin not in ["", "-", "nan", "None"]:
+                    has_dates = True
+                    break
+            show_dates = show_dates_opt and has_dates
+            active_cols = [
+                {"title": "EQUIPO", "key": "equipo", "align": "LEFT", "width_ratio": 3.0, "data_type": "texto"},
+                {"title": "MARCA", "key": "marca", "align": "CENTER", "width_ratio": 1.1, "data_type": "texto"},
+                {"title": "MODELO", "key": "modelo", "align": "CENTER", "width_ratio": 1.1, "data_type": "texto"},
+            ]
+            if show_dates:
+                active_cols.append({"title": "INICIO", "key": "inicio", "align": "CENTER", "width_ratio": 1.1, "data_type": "fecha"})
+                active_cols.append({"title": "FIN", "key": "fin", "align": "CENTER", "width_ratio": 1.1, "data_type": "fecha"})
+            active_cols.append({"title": "DÍAS ALQ", "key": "dias_alq", "align": "CENTER", "width_ratio": 1.0, "data_type": "numero"})
+            active_cols.append({"title": "CANT EQUIPOS", "key": "cant_equipos", "align": "CENTER", "width_ratio": 1.0, "data_type": "numero"})
+
+        # Si show_tariffs está activo y el DataFrame tiene columnas de precio/tarifa/total que no estaban en active_cols, agregarlas automáticamente
+        if show_tariffs_opt:
+            existing_titles_upper = {c["title"].upper() for c in active_cols}
+            for col_df in df_data.columns:
+                if str(col_df).startswith("_"):
+                    continue
+                cu = str(col_df).upper()
+                if cu not in existing_titles_upper and _is_price_col(cu):
+                    # Verificar si tiene algún valor > 0 o no vacío
+                    has_val = any(parse_arg_number(v) > 0 for v in df_data[col_df].tolist())
+                    if has_val:
+                        active_cols.append({
+                            "title": str(col_df),
+                            "key": str(col_df),
+                            "align": "RIGHT",
+                            "width_ratio": 1.3,
+                            "data_type": "moneda",
+                        })
+                        existing_titles_upper.add(cu)
+
+        total_ratio = sum(max(0.4, c["width_ratio"]) for c in active_cols) or 1.0
+        col_widths = [available_width * (max(0.4, c["width_ratio"]) / total_ratio) for c in active_cols]
+        col_headers = [c["title"] for c in active_cols]
 
         # Encabezado de la tabla
         header_row = [Paragraph(f"<b>{col}</b>", self.style_th_black_center) for col in col_headers]
         table_data = [header_row]
+
+        def _get_cell_value(row_obj, col_spec):
+            t = col_spec["title"]
+            if t in row_obj and pd.notna(row_obj.get(t)):
+                return row_obj.get(t)
+            # Fallbacks comunes de nombres de columna
+            tu = t.upper()
+            aliases = {
+                "DÍAS ALQ": ["DIAS ALQ", "CANT DIAS", "DIAS", "DÍAS"],
+                "CANT DIAS": ["DÍAS ALQ", "DIAS ALQ", "DIAS"],
+                "CANT EQUIPOS": ["CANTIDAD", "CANT", "UNIDADES"],
+                "TARIFA": ["TARIFA DIARIO", "TARIFA UNITARIA", "PRECIO", "PRECIO UNITARIO", "TARIFA (USD)"],
+                "PRECIO": ["TARIFA", "TARIFA DIARIO", "PRECIO UNITARIO", "TARIFA (USD)"],
+                "TOTAL": ["TARIFA TOTAL (USD)", "SUBTOTAL", "IMPORTE", "MONTO TOTAL"],
+            }
+            for alt in aliases.get(tu, []):
+                if alt in row_obj and pd.notna(row_obj.get(alt)):
+                    return row_obj.get(alt)
+            return "-"
+
+        grand_total = 0.0
+        has_total_col = False
+        total_col_idx = -1
+        for idx_c, c_spec in enumerate(active_cols):
+            if any(k in c_spec["title"].upper() for k in ["TOTAL", "SUBTOTAL", "IMPORTE"]):
+                has_total_col = True
+                total_col_idx = idx_c
 
         # Llenar datos de la tabla
         for _, row in df_data.iterrows():
             if not row.get("_incluir", True):
                 continue
             r_cells = []
-            if show_dates:
-                r_cells.append(self.format_cell(row.get("EQUIPO", "-"), align="LEFT"))
-                r_cells.append(self.format_cell(row.get("MARCA", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("MODELO", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("INICIO", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("FIN", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("DÍAS ALQ", row.get("CANT DIAS", "-")), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("CANT EQUIPOS", row.get("CANTIDAD", "1")), align="CENTER"))
-            else:
-                r_cells.append(self.format_cell(row.get("EQUIPO", "-"), align="LEFT"))
-                r_cells.append(self.format_cell(row.get("MARCA", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("MODELO", "-"), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("DÍAS ALQ", row.get("CANT DIAS", "-")), align="CENTER"))
-                r_cells.append(self.format_cell(row.get("CANT EQUIPOS", row.get("CANTIDAD", "1")), align="CENTER"))
+            for idx_c, c_spec in enumerate(active_cols):
+                raw_v = _get_cell_value(row, c_spec)
+                dtype = c_spec.get("data_type", "texto")
+                if _is_price_col(c_spec["title"], dtype):
+                    num_v = parse_arg_number(raw_v)
+                    if idx_c == total_col_idx:
+                        grand_total += num_v
+                    disp = format_arg_currency(num_v, symbol="USD") if (raw_v not in ["-", "", None] and num_v > 0) else "-"
+                    r_cells.append(self.format_cell(disp, align=c_spec["align"]))
+                else:
+                    r_cells.append(self.format_cell(raw_v, align=c_spec["align"]))
             table_data.append(r_cells)
 
         # Si no hay filas, mostrar fila vacía
         if len(table_data) == 1:
             table_data.append([self.format_cell("-", align="CENTER") for _ in col_headers])
+        elif has_total_col and grand_total > 0 and len(active_cols) >= 2:
+            tot_row = [self.format_cell("", align="LEFT") for _ in active_cols]
+            tot_row[max(0, total_col_idx - 1)] = Paragraph("<b>TOTAL</b>", self.style_cell_bold_right)
+            tot_row[total_col_idx] = Paragraph(f"<b>{format_arg_currency(grand_total, symbol='USD')}</b>", self.style_cell_bold_right)
+            table_data.append(tot_row)
 
         grid_table = Table(table_data, colWidths=col_widths)
         grid_table.setStyle(TableStyle([

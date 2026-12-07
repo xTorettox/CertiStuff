@@ -527,7 +527,8 @@ with tab_cert:
             "show_signature": show_signature,
             "show_observations": show_obs,
             "include_other_charges": include_other_charges,
-            "trim_frame": True
+            "trim_frame": True,
+            "profile_columns": active_profile.get("columns", [])
         }
 
         generator = get_generator_by_template(template_type)
@@ -920,17 +921,52 @@ with tab_perfiles:
             p_desc = st.text_area("Descripción de la Plantilla:", value=target_prof_data.get("description", ""))
 
             st.markdown("##### Columnas a Renderizar en el Certificado")
+            st.caption("Elegí los campos estándar o agregá nuevas filas para crear columnas personalizadas eligiendo su tipo de dato (Texto, Número, Moneda, Fecha).")
+            preset_fields = {
+                "EQUIPO": {"key": "equipo", "title": "EQUIPO", "visible": True, "width_ratio": 3.0, "align": "LEFT", "data_type": "texto"},
+                "MARCA": {"key": "marca", "title": "MARCA", "visible": True, "width_ratio": 1.1, "align": "CENTER", "data_type": "texto"},
+                "MODELO": {"key": "modelo", "title": "MODELO", "visible": True, "width_ratio": 1.2, "align": "CENTER", "data_type": "texto"},
+                "INTERNO": {"key": "interno", "title": "INTERNO", "visible": True, "width_ratio": 1.0, "align": "CENTER", "data_type": "texto"},
+                "INICIO": {"key": "inicio", "title": "INICIO", "visible": True, "width_ratio": 1.1, "align": "CENTER", "data_type": "fecha"},
+                "FIN": {"key": "fin", "title": "FIN", "visible": True, "width_ratio": 1.1, "align": "CENTER", "data_type": "fecha"},
+                "DÍAS ALQ": {"key": "dias_alq", "title": "DÍAS ALQ", "visible": True, "width_ratio": 1.0, "align": "CENTER", "data_type": "numero"},
+                "CANT EQUIPOS": {"key": "cant_equipos", "title": "CANT EQUIPOS", "visible": True, "width_ratio": 1.0, "align": "CENTER", "data_type": "numero"},
+                "TARIFA": {"key": "tarifa", "title": "TARIFA", "visible": True, "width_ratio": 1.3, "align": "RIGHT", "data_type": "moneda"},
+                "PRECIO UNITARIO": {"key": "precio_unitario", "title": "PRECIO UNITARIO", "visible": True, "width_ratio": 1.3, "align": "RIGHT", "data_type": "moneda"},
+                "TOTAL": {"key": "total", "title": "TOTAL", "visible": True, "width_ratio": 1.4, "align": "RIGHT", "data_type": "moneda"},
+                "POZO / LOCACIÓN": {"key": "pozo", "title": "POZO / LOCACIÓN", "visible": True, "width_ratio": 1.5, "align": "LEFT", "data_type": "texto"},
+                "OBSERVACIONES": {"key": "observaciones", "title": "OBSERVACIONES", "visible": True, "width_ratio": 1.8, "align": "LEFT", "data_type": "texto"},
+            }
+            add_presets = st.multiselect(
+                "➕ Agregar campos estándar rápidamente (se suman al guardar):",
+                options=list(preset_fields.keys()),
+                default=[]
+            )
+
             cols_df = pd.DataFrame(target_prof_data.get("columns", []))
-            if "visible" in cols_df.columns:
+            if "visible" not in cols_df.columns:
+                cols_df["visible"] = True
+            else:
                 cols_df["visible"] = cols_df["visible"].fillna(True).astype(bool)
+            if "data_type" not in cols_df.columns:
+                cols_df["data_type"] = cols_df.get("title", pd.Series(dtype=str)).apply(
+                    lambda t: "moneda" if any(k in str(t).upper() for k in ["TARIFA", "PRECIO", "TOTAL", "USD", "IMPORTE"]) else (
+                        "fecha" if any(k in str(t).upper() for k in ["INICIO", "FIN", "FECHA"]) else (
+                            "numero" if any(k in str(t).upper() for k in ["CANT", "DIA", "DÍA", "HS", "HORA"]) else "texto"
+                        )
+                    )
+                )
             edited_cols_df = st.data_editor(
                 cols_df,
                 num_rows="dynamic",
                 use_container_width=True,
                 column_config={
+                    "key": st.column_config.TextColumn("Clave Interna (ej: precio)", required=False),
+                    "title": st.column_config.TextColumn("Título de Columna en PDF", required=True),
+                    "data_type": st.column_config.SelectboxColumn("Tipo de Dato", options=["texto", "numero", "moneda", "fecha", "booleano"], default="texto"),
                     "visible": st.column_config.CheckboxColumn("Visible", default=True),
                     "align": st.column_config.SelectboxColumn("Alineación", options=["LEFT", "CENTER", "RIGHT"], default="CENTER"),
-                    "width_ratio": st.column_config.NumberColumn("Proporción de Ancho", min_value=0.5, max_value=10.0, step=0.1)
+                    "width_ratio": st.column_config.NumberColumn("Proporción de Ancho", min_value=0.5, max_value=10.0, step=0.1, default=1.2)
                 }
             )
 
@@ -939,7 +975,28 @@ with tab_perfiles:
                 target_prof_data["template_type"] = p_template
                 target_prof_data["calc_mode"] = p_calc
                 target_prof_data["description"] = p_desc
-                target_prof_data["columns"] = edited_cols_df.to_dict(orient="records")
+                new_cols = []
+                seen_titles = set()
+                for row_c in edited_cols_df.to_dict(orient="records"):
+                    t_clean = str(row_c.get("title") or "").strip()
+                    if not t_clean or t_clean.lower() == "nan":
+                        continue
+                    k_clean = str(row_c.get("key") or "").strip()
+                    if not k_clean or k_clean.lower() == "nan":
+                        k_clean = t_clean.lower().replace(" ", "_")
+                    row_c["title"] = t_clean
+                    row_c["key"] = k_clean
+                    row_c["visible"] = bool(row_c.get("visible", True))
+                    row_c["data_type"] = str(row_c.get("data_type") or "texto")
+                    row_c["align"] = str(row_c.get("align") or ("RIGHT" if row_c["data_type"] == "moneda" else "CENTER"))
+                    row_c["width_ratio"] = float(row_c.get("width_ratio") or 1.2)
+                    new_cols.append(row_c)
+                    seen_titles.add(t_clean.upper())
+                for pf_name in add_presets:
+                    if pf_name.upper() not in seen_titles:
+                        new_cols.append(dict(preset_fields[pf_name]))
+                        seen_titles.add(pf_name.upper())
+                target_prof_data["columns"] = new_cols
                 saved_id = pm.save_profile(target_prof_data)
                 st.success(f"✅ Perfil '{saved_id}' guardado correctamente.")
                 st.rerun()
