@@ -297,8 +297,8 @@ class Database:
         conn.close()
 
     # --- HISTORIAL DE CERTIFICADOS ---
-    @staticmethod
-    def _to_json_safe(obj: Any) -> Any:
+    @classmethod
+    def _to_json_safe(cls, obj: Any) -> Any:
         """Convierte recursivamente DataFrames, fechas, NaN y tipos NumPy a estructuras JSON serializables."""
         if obj is None:
             return None
@@ -310,16 +310,16 @@ class Database:
             return obj.isoformat()
         if hasattr(obj, "to_dict") and callable(obj.to_dict):
             try:
-                return DatabaseManager._to_json_safe(obj.to_dict(orient="records"))
+                return cls._to_json_safe(obj.to_dict(orient="records"))
             except TypeError:
-                return DatabaseManager._to_json_safe(obj.to_dict())
+                return cls._to_json_safe(obj.to_dict())
         if isinstance(obj, dict):
-            return {str(k): DatabaseManager._to_json_safe(v) for k, v in obj.items()}
+            return {str(k): cls._to_json_safe(v) for k, v in obj.items()}
         if isinstance(obj, (list, tuple, set)):
-            return [DatabaseManager._to_json_safe(v) for v in obj]
+            return [cls._to_json_safe(v) for v in obj]
         if hasattr(obj, "item") and callable(obj.item):
             try:
-                return DatabaseManager._to_json_safe(obj.item())
+                return cls._to_json_safe(obj.item())
             except Exception:
                 pass
         return str(obj)
