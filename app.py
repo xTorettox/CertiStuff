@@ -1,6 +1,11 @@
 import os
 import io
 import json
+import time
+import hmac
+import hashlib
+import urllib.parse
+import urllib.request
 import datetime
 import streamlit as st
 import pandas as pd
@@ -12,6 +17,7 @@ from sullapps_ui import (
     verify_sullapps_sso,
     render_sullapps_portal_notice,
     clear_sullapps_sso,
+    _get_sso_secret,
 )
 
 # Configuración de página Streamlit
@@ -23,6 +29,49 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 inject_custom_css()
+
+# Evitar que los desplegables de la barra lateral queden recortados arriba y asegurar visibilidad cómoda
+st.markdown(
+    """
+    <style>
+    section[data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+        padding-top: 1.65rem !important;
+    }
+    [data-baseweb="popover"] ul[role="listbox"] {
+        max-height: 240px !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+QUOTEFORGE_BRIDGE_URL = os.environ.get(
+    "QUOTEFORGE_BRIDGE_URL",
+    "https://sullapps.fedev.com.ar/apps/quoteforge/certiflow_bridge.php",
+)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_quoteforge_tarifarios(username: str, role: str = "user") -> dict:
+    """Consulta de forma segura (HMAC-SHA256) los tarifarios de clientes y catálogo oficial desde QuoteForge."""
+    secret = _get_sso_secret()
+    if not secret:
+        return {"ok": False, "error": "SSO_SECRET no configurado en Streamlit Secrets."}
+    u = str(username or "").strip().lower()
+    r = str(role or "user").strip().lower()
+    ts = str(int(time.time()))
+    sig = hmac.new(secret.encode("utf-8"), f"qf_bridge|{u}|{r}|{ts}".encode("utf-8"), hashlib.sha256).hexdigest()
+    qs = urllib.parse.urlencode({"user": u, "role": r, "ts": ts, "sig": sig})
+    url = f"{QUOTEFORGE_BRIDGE_URL}?{qs}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "CertiFlow-QuoteForge-Bridge/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            if isinstance(payload, dict):
+                return payload
+            return {"ok": False, "error": "Respuesta inválida de QuoteForge."}
+    except Exception as ex:
+        return {"ok": False, "error": f"No se pudo conectar con QuoteForge: {ex}"}
 
 # Importar módulos del sistema
 from utils.auth import check_authentication, render_user_sidebar
@@ -208,15 +257,15 @@ with col_head2:
     if os.path.exists(LOGO_PATH):
         st.image(LOGO_PATH, width=180)
 
-# Tabs principales
-tab_cert, tab_bulk, tab_historial, tab_precios, tab_firma, tab_perfiles, tab_ayuda = st.tabs([
-    "📋 Emisión Individual",
-    "🚀 Generación Masiva (Bulk)",
-    "📜 Historial de Certificados",
-    "💰 Contratos y Lista de Precios",
-    "✍️ Gestión de Firmas y Logo",
-    "⚙️ Perfiles y Plantillas",
-    "📖 Manual de Usuario"
+# Tabs principales (etiquetas compactas para visibilidad total en desktop y móvil)
+tab_cert, tab_bulk, tab_perfiles, tab_precios, tab_historial, tab_firma, tab_ayuda = st.tabs([
+    "📋 Emisión",
+    "🚀 Masivo (Bulk)",
+    "🎨 Modelos y Plantillas",
+    "💰 Tarifarios (QuoteForge)",
+    "📜 Historial",
+    "✍️ Firmas",
+    "📖 Ayuda"
 ])
 
 # ==========================================
@@ -232,7 +281,7 @@ with tab_cert:
         client_options.append("➕ Registrar Nuevo Cliente...")
 
         selected_client_name = st.selectbox(
-            "Cliente / Operadora:",
+            "Cliente:",
             options=client_options,
             index=0,
             key="sb_client_select"
@@ -267,6 +316,30 @@ with tab_cert:
 
         template_type = cliente_actual.get("template_type", "nabors")
         active_profile = pm.get_profile(template_type) or pm.get_profile("nabors")
+
+        st.caption(f"🎨 Modelo activo: **{all_profiles.get(template_type, template_type)}**")
+        with st.expander("🔄 Cambiar modelo de certificado de este cliente", expanded=False):
+            _prof_keys = list(all_profiles.keys())
+            _cur_idx = _prof_keys.index(template_type) if template_type in _prof_keys else 0
+            new_assigned_tpl = st.selectbox(
+                "Asignar modelo / plantilla:",
+                options=_prof_keys,
+                index=_cur_idx,
+                format_func=lambda k: all_profiles.get(k, k),
+                key=f"reassign_tpl_{cliente_actual.get('id', selected_client_name)}"
+            )
+            if st.button("Aplicar plantilla al cliente", use_container_width=True, key="btn_apply_tpl_cli"):
+                db.save_cliente({
+                    "nombre": cliente_actual.get("nombre", selected_client_name),
+                    "template_type": new_assigned_tpl,
+                    "ultimo_certificado": int(cliente_actual.get("ultimo_certificado", 0)),
+                    "contrato_nro": cliente_actual.get("contrato_nro", ""),
+                    "servicio_defecto": cliente_actual.get("servicio_defecto", ""),
+                    "oc_np_defecto": cliente_actual.get("oc_np_defecto", ""),
+                })
+                st.success("Plantilla actualizada.")
+                st.rerun()
+            st.caption("💡 Para crear un modelo nuevo o editar columnas, abrí la pestaña **🎨 Modelos y Plantillas** arriba.")
 
         st.markdown("---")
         st.markdown("#### ⚡ Opciones de Certificación")
@@ -761,26 +834,94 @@ with tab_historial:
         st.info("No hay registros en el historial para el filtro seleccionado.")
 
 # ==========================================
-# TAB 4: CONTRATOS Y LISTA DE PRECIOS
+# TAB 4: CONTRATOS Y TARIFARIOS (INTEGRADO CON QUOTEFORGE)
 # ==========================================
 with tab_precios:
-    st.markdown("### 💰 Contratos y Tarifarios por Cliente")
-    st.write("Gestiona la lista de precios y tarifas acordadas por contrato para cada cliente. Los valores se utilizan para sugerir y auto-completar los costos de alquiler.")
+    col_qf_hdr, col_qf_btn = st.columns([3, 1.2])
+    with col_qf_hdr:
+        st.markdown("### 💰 Contratos y Tarifarios desde QuoteForge")
+        st.caption("Los acuerdos comerciales por cliente y el catálogo oficial se consultan directamente desde la base cifrada de **QuoteForge**.")
+    with col_qf_btn:
+        if st.button("🔄 Sincronizar QuoteForge", use_container_width=True, type="primary"):
+            fetch_quoteforge_tarifarios.clear()
+            st.rerun()
 
-    cliente_precio_sel = st.selectbox("Seleccionar Cliente para ver Tarifario:", options=[c["nombre"] for c in db.get_clientes()])
+    sso_role_curr = (st.session_state.get("_sullapps_sso_payload") or {}).get("role", "user")
+    qf_data = fetch_quoteforge_tarifarios(current_username, sso_role_curr)
+
+    if qf_data.get("ok"):
+        qf_lists = qf_data.get("client_lists") or []
+        qf_official = qf_data.get("official") or []
+
+        st.markdown("#### 🔐 Listas Particulares / Contratos por Cliente (QuoteForge)")
+        if qf_lists:
+            qf_list_map = {f"{lst.get('client_name', 'Sin nombre')} ({lst.get('item_count', 0)} equipos)": lst for lst in qf_lists}
+            sel_qf_label = st.selectbox("Seleccionar Contrato / Lista de QuoteForge:", options=list(qf_list_map.keys()), key="qf_contract_sel")
+            sel_qf_obj = qf_list_map[sel_qf_label]
+            if sel_qf_obj.get("conditions"):
+                st.info(f"📋 **Condiciones del acuerdo:** {sel_qf_obj['conditions']}")
+            qf_items = sel_qf_obj.get("items") or []
+            if qf_items:
+                df_qf_cli = pd.DataFrame(qf_items)
+                show_cols = [c for c in ["modelo", "articulo", "familia", "usd_dia", "usd_sem", "usd_mes", "descuento", "condiciones"] if c in df_qf_cli.columns]
+                st.dataframe(df_qf_cli[show_cols], use_container_width=True, hide_index=True)
+
+                col_imp1, col_imp2 = st.columns([2, 1.5])
+                with col_imp1:
+                    target_cf_cli = st.selectbox(
+                        "Vincular / copiar estas tarifas al cliente en CertiFlow:",
+                        options=[c["nombre"] for c in db.get_clientes()],
+                        key="qf_imp_target_cli"
+                    )
+                with col_imp2:
+                    st.write("")
+                    if st.button("⬇️ Sincronizar al Tarifario del Cliente", use_container_width=True):
+                        imported_cnt = 0
+                        for it in qf_items:
+                            mod_name = str(it.get("modelo") or "").strip()
+                            if not mod_name:
+                                continue
+                            db.save_item_precio({
+                                "cliente_id": target_cf_cli,
+                                "equipo": mod_name,
+                                "marca": str(it.get("familia") or "Sullair"),
+                                "modelo": mod_name,
+                                "tarifa_diaria": float(it.get("usd_dia") or 0),
+                                "tarifa_semanal": float(it.get("usd_sem") or 0),
+                                "tarifa_mensual": float(it.get("usd_mes") or 0),
+                                "modalidad_defecto": "mensual" if it.get("usd_mes") else "diario",
+                                "moneda": "USD",
+                                "observaciones": str(it.get("condiciones") or f"QuoteForge: {sel_qf_obj.get('client_name', '')}"),
+                            })
+                            imported_cnt += 1
+                        st.success(f"✅ Se sincronizaron {imported_cnt} tarifas de QuoteForge en '{target_cf_cli}'.")
+                        st.rerun()
+            else:
+                st.info("Esta lista particular de QuoteForge no tiene equipos cargados todavía.")
+        else:
+            st.info("No hay listas particulares visibles para tu usuario en QuoteForge (podés cargarlas desde la app QuoteForge).")
+
+        with st.expander(f"📘 Ver Catálogo Oficial QuoteForge ({len(qf_official)} equipos)", expanded=False):
+            q_search_off = st.text_input("Buscar modelo, código o familia en catálogo oficial:", key="qf_off_search").strip().lower()
+            df_off = pd.DataFrame(qf_official)
+            if not df_off.empty:
+                if q_search_off:
+                    mask = df_off.apply(lambda row: q_search_off in " ".join(row.astype(str)).lower(), axis=1)
+                    df_off = df_off[mask]
+                st.dataframe(df_off, use_container_width=True, hide_index=True)
+    else:
+        st.warning(f"⚠️ No se pudo sincronizar con QuoteForge en este momento: {qf_data.get('error', 'Error desconocido')}")
+
+    st.markdown("---")
+    st.markdown("#### 📂 Tarifario Local en CertiFlow (Respaldo / Sincronizado)")
+    cliente_precio_sel = st.selectbox("Seleccionar Cliente:", options=[c["nombre"] for c in db.get_clientes()], key="cf_local_precio_cli")
     
-    col_pr1, col_pr2 = st.columns([3, 1.5])
-    with col_pr1:
-        st.markdown(f"#### Tarifas Registradas para **{cliente_precio_sel}**")
-    with col_pr2:
-        pass
-
     precios_existentes = db.get_precios_cliente(cliente_precio_sel)
     if precios_existentes:
         df_p = pd.DataFrame(precios_existentes)[["equipo", "marca", "modelo", "tarifa_diaria", "tarifa_semanal", "tarifa_mensual", "modalidad_defecto", "moneda", "observaciones"]]
         st.dataframe(df_p, use_container_width=True)
     else:
-        st.info(f"Aún no hay tarifas cargadas para {cliente_precio_sel}. Puedes agregar ítems abajo o importar desde Excel.")
+        st.info(f"Aún no hay tarifas locales para {cliente_precio_sel}. Podés sincronizarlas desde QuoteForge arriba o agregar un ítem manual abajo.")
 
     with st.expander("➕ Agregar Ítem al Tarifario", expanded=False):
         with st.form("form_add_precio"):
@@ -894,43 +1035,65 @@ with tab_firma:
         st.warning("⚠️ No se encontró el logo en assets/logo_sullair.png")
 
 # ==========================================
-# TAB 6: PERFILES Y PLANTILLAS
+# TAB 6: PERFILES Y PLANTILLAS (MODELOS DE CERTIFICADO)
 # ==========================================
 with tab_perfiles:
-    st.markdown("### 🛠️ Configuración de Perfiles y Plantillas Dinámicas")
-    st.write("Crea, clona o modifica plantillas de certificación para diferentes clientes y modalidades de facturación.")
+    st.markdown("### 🎨 Modelos y Plantillas de Certificados")
+    st.write("Creá un modelo de certificado nuevo desde cero o editá cualquiera de los existentes (columnas, tipos de dato, precios y estructura PDF).")
+
+    if "cf_creating_new_profile" not in st.session_state:
+        st.session_state["cf_creating_new_profile"] = False
 
     col_p_list, col_p_edit = st.columns([1, 2])
     with col_p_list:
-        st.markdown("#### Perfiles Disponibles")
+        st.markdown("#### Modelos Existentes")
+        if st.button("➕ Crear Nuevo Modelo de Certificado", type="primary", use_container_width=True):
+            st.session_state["cf_creating_new_profile"] = True
+            st.rerun()
+
         prof_to_edit = st.radio(
-            "Seleccionar para editar:",
+            "Seleccionar modelo para editar:",
             options=list(all_profiles.keys()),
             format_func=lambda x: all_profiles.get(x, x),
             key="p_edit_radio"
         )
-        st.markdown("---")
-        btn_nuevo_perfil = st.button("➕ Crear Nuevo Perfil", use_container_width=True)
+        if st.session_state.get("cf_creating_new_profile"):
+            if st.button("↩️ Volver a editar modelo existente", use_container_width=True):
+                st.session_state["cf_creating_new_profile"] = False
+                st.rerun()
+        elif prof_to_edit not in ["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol", "horas_consolidadas"]:
+            st.markdown("---")
+            if st.button("🗑️ Eliminar este Modelo", use_container_width=True):
+                if pm.delete_profile(prof_to_edit):
+                    st.success(f"Modelo '{prof_to_edit}' eliminado.")
+                    st.rerun()
 
     with col_p_edit:
-        target_prof_data = pm.get_profile(prof_to_edit) if not btn_nuevo_perfil else {
-            "id": "nuevo_perfil",
-            "name": "Nuevo Cliente - Personalizado",
+        is_new_mode = bool(st.session_state.get("cf_creating_new_profile", False))
+        target_prof_data = {
+            "id": "",
+            "name": "Nuevo Modelo Personalizado",
             "template_type": "nabors",
             "calc_mode": "diario",
             "description": "Plantilla personalizada",
             "default_metadata": {"cliente": "NUEVO CLIENTE", "certificado_nro": "1"},
             "options": {"show_dates": True, "show_tariffs": True, "show_signature": True, "show_observations": True},
             "columns": [
-                {"key": "equipo", "title": "EQUIPO", "visible": True, "width_ratio": 3.0, "align": "LEFT"},
-                {"key": "cant_dias", "title": "CANT DIAS", "visible": True, "width_ratio": 1.2, "align": "CENTER"},
-                {"key": "tarifa", "title": "TARIFA", "visible": True, "width_ratio": 1.5, "align": "RIGHT"}
+                {"key": "equipo", "title": "EQUIPO", "visible": True, "width_ratio": 3.0, "align": "LEFT", "data_type": "texto"},
+                {"key": "dias_alq", "title": "DÍAS ALQ", "visible": True, "width_ratio": 1.1, "align": "CENTER", "data_type": "numero"},
+                {"key": "tarifa", "title": "TARIFA", "visible": True, "width_ratio": 1.4, "align": "RIGHT", "data_type": "moneda"},
+                {"key": "total", "title": "TOTAL", "visible": True, "width_ratio": 1.5, "align": "RIGHT", "data_type": "moneda"}
             ]
-        }
+        } if is_new_mode else (pm.get_profile(prof_to_edit) or {})
 
         with st.form("form_perfil"):
-            st.markdown(f"#### Editando Perfil: `{target_prof_data.get('id')}`")
-            p_name = st.text_input("Nombre Descriptivo del Perfil:", value=target_prof_data.get("name", ""))
+            if is_new_mode:
+                st.markdown("#### ✨ Creando Nuevo Modelo de Certificado")
+                p_custom_id = st.text_input("Identificador único (sin espacios, ej: dls_mensual):", value="").strip().lower().replace(" ", "_")
+            else:
+                st.markdown(f"#### ✏️ Editando Modelo: `{target_prof_data.get('id')}`")
+                p_custom_id = target_prof_data.get("id", prof_to_edit)
+            p_name = st.text_input("Nombre Descriptivo del Modelo:", value=target_prof_data.get("name", ""))
             _tpl_opts = ["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol", "horas_consolidadas"]
             _curr_tpl = target_prof_data.get("template_type", "nabors")
             p_template = st.selectbox(
@@ -1022,8 +1185,11 @@ with tab_perfiles:
                         new_cols.append(dict(preset_fields[pf_name]))
                         seen_titles.add(pf_name.upper())
                 target_prof_data["columns"] = new_cols
+                if p_custom_id:
+                    target_prof_data["id"] = p_custom_id
                 saved_id = pm.save_profile(target_prof_data)
-                st.success(f"✅ Perfil '{saved_id}' guardado correctamente.")
+                st.session_state["cf_creating_new_profile"] = False
+                st.success(f"✅ Modelo '{saved_id}' guardado correctamente.")
                 st.rerun()
 
 # ==========================================
