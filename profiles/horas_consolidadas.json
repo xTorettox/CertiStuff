@@ -1,0 +1,34 @@
+{
+  "id": "horas_consolidadas",
+  "name": "Pool de Horas Consolidadas (Celdas Combinadas)",
+  "template_type": "horas_consolidadas",
+  "calc_mode": "fijo",
+  "description": "Certificado consolidado por pool de horas: lista Serie, Interno y Horas registradas por equipo y combina verticalmente Horas Contratadas, Horas Extras, Valor Hora Extra, Tarifa Base, Tarifa Extras y Total.",
+  "default_metadata": {
+    "cliente": "CLIENTE POOL HORAS",
+    "servicio": "Pool de Equipos",
+    "periodo": "01/11/2026 al 30/11/2026",
+    "oc_np": "-",
+    "certificado_nro": "1",
+    "moneda": "USD",
+    "horas_contratadas": "460",
+    "valor_hora_extra": "133",
+    "tarifa_base": "61180",
+    "sucursal": "Sucursal NQN y Valle",
+    "direccion": "Industriales Neuquinos 2920, PIN",
+    "telefono": "T:[0299] 4782500",
+    "observacion": ""
+  },
+  "options": {
+    "show_dates": false,
+    "show_tariffs": true,
+    "show_signature": true,
+    "show_observations": true
+  },
+  "columns": [
+    {"key": "grupo", "title": "GRUPO", "visible": true, "width_ratio": 0.9, "align": "CENTER", "data_type": "texto"},
+    {"key": "serie", "title": "SERIE", "visible": true, "width_ratio": 1.0, "align": "CENTER", "data_type": "texto"},
+    {"key": "interno", "title": "INTERNO", "visible": true, "width_ratio": 1.1, "align": "CENTER", "data_type": "texto"},
+    {"key": "horas_registradas", "title": "HORAS DE USO REGISTRADAS", "visible": true, "width_ratio": 1.4, "align": "CENTER", "data_type": "numero"}
+  ]
+}
