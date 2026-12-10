@@ -242,7 +242,7 @@ with tab_cert:
         if selected_client_name == "➕ Registrar Nuevo Cliente...":
             with st.expander("📝 Formulario Nuevo Cliente", expanded=True):
                 new_c_name = st.text_input("Razón Social / Nombre:", placeholder="Ej: VISTA ENERGY S.A.").strip()
-                new_c_template = st.selectbox("Plantilla PDF Base:", options=["nabors", "pluspetrol", "ypf_noc_iade", "ypf_noc_mensual"])
+                new_c_template = st.selectbox("Plantilla PDF Base:", options=["nabors", "pluspetrol", "ypf_noc_iade", "ypf_noc_mensual", "horas_consolidadas"])
                 new_c_last = st.number_input("Último N° Certificado Emitido:", min_value=0, value=0)
                 new_c_oc = st.text_input("OC / Contrato Habitual:", placeholder="Ej: 4500987621")
                 new_c_serv = st.text_input("Servicio / Yacimiento:", placeholder="Ej: Bajada del Palo")
@@ -325,6 +325,21 @@ with tab_cert:
             meta_inputs["periodo"] = get_meta_val("periodo", "Período:", "01/10/2026 al 31/10/2026")
             meta_inputs["oc_np"] = get_meta_val("oc_np", "OC / NP N°:", cliente_actual.get("oc_np_defecto", "4500987621"))
 
+        elif template_type == "horas_consolidadas":
+            meta_inputs["certificado_nro"] = get_meta_val("cert_nro", "Certificado N°:", siguiente_nro)
+            meta_inputs["cliente"] = get_meta_val("cliente", "Cliente:", cliente_actual.get("nombre", "CLIENTE POOL"))
+            meta_inputs["servicio"] = get_meta_val("servicio", "Servicio / Obra:", cliente_actual.get("servicio_defecto", "Pool de Equipos"))
+            meta_inputs["periodo"] = get_meta_val("periodo", "Período:", "01/11/2026 al 30/11/2026")
+            meta_inputs["oc_np"] = get_meta_val("oc_np", "OC / NP N°:", cliente_actual.get("oc_np_defecto", "-"))
+            meta_inputs["moneda"] = get_meta_val("moneda", "Moneda:", "USD")
+            st.markdown("##### ⏱️ Parámetros del Pool de Horas")
+            meta_inputs["horas_contratadas"] = get_meta_val("horas_contratadas", "Horas de uso contratadas:", "460")
+            meta_inputs["valor_hora_extra"] = get_meta_val("valor_hora_extra", "Valor Hora Extra:", "133")
+            meta_inputs["tarifa_base"] = get_meta_val("tarifa_base", "Tarifa Base:", "61180")
+            meta_inputs["sucursal"] = cliente_actual.get("sucursal", "Sucursal NQN y Valle")
+            meta_inputs["direccion"] = cliente_actual.get("direccion", "Industriales Neuquinos 2920, PIN")
+            meta_inputs["telefono"] = cliente_actual.get("telefono", "T:[0299] 4782500")
+
         # Firmante y Selección de Firma del Usuario
         st.markdown("---")
         st.markdown("#### 🖋️ Firma del Responsable")
@@ -388,7 +403,15 @@ with tab_cert:
             st.error(f"Error al leer el archivo Excel: {e}")
 
     elif btn_cargar_muestra:
-        if sample_path and os.path.exists(sample_path):
+        if template_type == "horas_consolidadas":
+            df_sample = pd.DataFrame([
+                {"_incluir": True, "GRUPO": "Pool 1", "SERIE": "56764", "INTERNO": "E061578", "HORAS DE USO REGISTRADAS": 323.2},
+                {"_incluir": True, "GRUPO": "Pool 1", "SERIE": "56772", "INTERNO": "E061872", "HORAS DE USO REGISTRADAS": 294.8},
+            ])
+            st.session_state[data_key] = df_sample
+            st.session_state.pop(editor_key, None)
+            st.rerun()
+        elif sample_path and os.path.exists(sample_path):
             try:
                 df_sample = load_excel_file(sample_path, active_profile)
                 st.session_state[data_key] = df_sample
@@ -908,10 +931,12 @@ with tab_perfiles:
         with st.form("form_perfil"):
             st.markdown(f"#### Editando Perfil: `{target_prof_data.get('id')}`")
             p_name = st.text_input("Nombre Descriptivo del Perfil:", value=target_prof_data.get("name", ""))
+            _tpl_opts = ["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol", "horas_consolidadas"]
+            _curr_tpl = target_prof_data.get("template_type", "nabors")
             p_template = st.selectbox(
                 "Estructura Base de PDF:",
-                options=["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol"],
-                index=["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol"].index(target_prof_data.get("template_type", "nabors"))
+                options=_tpl_opts,
+                index=_tpl_opts.index(_curr_tpl) if _curr_tpl in _tpl_opts else 0
             )
             p_calc = st.selectbox(
                 "Modalidad de Cálculo de Tarifas:",
