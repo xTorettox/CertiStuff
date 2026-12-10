@@ -50,7 +50,7 @@ class ProfileManager:
 
     def delete_profile(self, profile_id: str) -> bool:
         """Elimina un perfil personalizado."""
-        protected = ["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol"]
+        protected = ["nabors", "ypf_noc_iade", "ypf_noc_mensual", "pluspetrol", "horas_consolidadas"]
         if profile_id in protected:
             return False
         filepath = os.path.join(self.profiles_dir, f"{profile_id}.json")
